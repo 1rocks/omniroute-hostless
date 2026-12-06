@@ -1,7 +1,7 @@
 FROM node:22-slim
 
 RUN apt-get update && apt-get install -y git sqlite3 python3 make g++ && rm -rf /var/lib/apt/lists/*
-RUN npm install -g omniroute && which omniroute && omniroute --version
+RUN npm RUN npm install -g omniroute@latest && which omniroute && omniroute --version
 
 COPY start.sh /start.sh
 RUN sed -i 's/\r$//' /start.sh && chmod +x /start.sh
