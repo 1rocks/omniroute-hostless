@@ -2,7 +2,7 @@ FROM node:22-slim
 
 RUN apt-get update && apt-get install -y git sqlite3 python3 make g++ && rm -rf /var/lib/apt/lists/*
 
-RUN npm install -g omniroute@3.8.55 --include=optional \
+RUN npm install -g omniroute@3.8.56 --include=optional \
     && which omniroute \
     && omniroute --version
 
