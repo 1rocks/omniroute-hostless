@@ -18,6 +18,7 @@ echo "PWD=$(pwd) USER=$(id -un 2>/dev/null || echo unknown) HOST=$HOST PORT=$POR
 echo "PATH=$PATH"
 
 OMNIROUTE_BIN="$(command -v omniroute || true)"
+
 if [ -z "$OMNIROUTE_BIN" ] && [ -x "/usr/local/bin/omniroute" ]; then
   OMNIROUTE_BIN="/usr/local/bin/omniroute"
 fi
@@ -33,36 +34,73 @@ echo "Found omniroute at: $OMNIROUTE_BIN"
 echo "Starting OmniRoute on $HOST:$PORT using $DATA_DIR..."
 
 if [ -n "${GITHUB_TOKEN:-}" ] && [ -n "${GITHUB_USER:-}" ] && [ -n "${BACKUP_REPO_NAME:-}" ]; then
+
   REPO_URL="https://${GITHUB_TOKEN}@github.com/${GITHUB_USER}/${BACKUP_REPO_NAME}.git"
+
   rm -rf "$BACKUP_DIR"
+
   if git clone --depth 1 "$REPO_URL" "$BACKUP_DIR" 2>/dev/null; then
-    if [ -f "$BACKUP_DIR/storage.sqlite" ]; then
+
+    if [ ! -s "$DATA_DIR/storage.sqlite" ] && [ -s "$BACKUP_DIR/storage.sqlite" ]; then
       cp "$BACKUP_DIR/storage.sqlite" "$DATA_DIR/storage.sqlite"
-      echo "[Backup] Restored storage.sqlite from GitHub."
+      echo "[Backup] Restored database from GitHub."
+    elif [ -s "$DATA_DIR/storage.sqlite" ]; then
+      echo "[Backup] Local database exists. Skipping restore."
     else
-      echo "[Backup] Connected to repo, no existing storage.sqlite yet."
+      echo "[Backup] No existing database backup found."
     fi
 
     (
       cd "$BACKUP_DIR" || exit 0
+
       git config user.email "backup@omniroute.local"
       git config user.name "OmniRoute Backup"
+
       while true; do
         sleep 300
-        if [ -f "$DATA_DIR/storage.sqlite" ]; then
-          sqlite3 "$DATA_DIR/storage.sqlite" ".backup $BACKUP_DIR/storage.sqlite" 2>/dev/null || cp "$DATA_DIR/storage.sqlite" "$BACKUP_DIR/storage.sqlite"
-          if [ -n "$(git status --porcelain)" ]; then
-            git add storage.sqlite
-            git commit -m "Auto-backup $(date -u +%Y-%m-%dT%H:%M:%SZ)" >/dev/null 2>&1 || true
-            git push origin HEAD --force >/dev/null 2>&1 || true
-            echo "[Backup] Pushed updated storage.sqlite."
+
+        if [ -s "$DATA_DIR/storage.sqlite" ]; then
+
+          TEMP_BACKUP="$BACKUP_DIR/storage.sqlite.tmp"
+
+          rm -f "$TEMP_BACKUP"
+
+          if sqlite3 "$DATA_DIR/storage.sqlite" ".backup $TEMP_BACKUP" 2>/dev/null; then
+
+            CHECK="$(sqlite3 "$TEMP_BACKUP" "PRAGMA integrity_check;" 2>/dev/null || true)"
+
+            if [ "$CHECK" = "ok" ]; then
+              mv "$TEMP_BACKUP" "$BACKUP_DIR/storage.sqlite"
+
+              if [ -n "$(git status --porcelain -- storage.sqlite)" ]; then
+                git add storage.sqlite
+
+                if git commit -m "Auto-backup $(date -u +%Y-%m-%dT%H:%M:%SZ)" >/dev/null 2>&1; then
+                  if git push origin HEAD >/dev/null 2>&1; then
+                    echo "[Backup] Database backup pushed successfully."
+                  else
+                    echo "[Backup] ERROR: GitHub push failed."
+                  fi
+                fi
+              fi
+            else
+              echo "[Backup] WARNING: Integrity check failed. Keeping previous backup."
+              rm -f "$TEMP_BACKUP"
+            fi
+
+          else
+            echo "[Backup] ERROR: SQLite backup operation failed."
+            rm -f "$TEMP_BACKUP"
           fi
         fi
       done
     ) &
+
   else
-    echo "[Backup] Warning: Could not clone backup repo. Continuing without remote backup."
+    echo "[Backup] WARNING: Could not clone backup repository."
   fi
+else
+  echo "[Backup] GitHub backup credentials are not configured."
 fi
 
 exec "$OMNIROUTE_BIN" serve --no-open --port "$APP_PORT"
