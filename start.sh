@@ -6,7 +6,6 @@ export PATH="/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin:${PATH
 DATA_DIR="/tmp/omniroute-data"
 BACKUP_DIR="/tmp/backup"
 APP_PORT="${PORT:-20128}"
-
 DB="$DATA_DIR/storage.sqlite"
 
 export HOST="0.0.0.0"
@@ -24,7 +23,7 @@ if [ -z "$OMNIROUTE_BIN" ] && [ -x "/usr/local/bin/omniroute" ]; then
 fi
 
 if [ -z "$OMNIROUTE_BIN" ]; then
-  echo "ERROR: OmniRoute not found."
+  echo "[Startup] ERROR: OmniRoute not found."
   exit 127
 fi
 
@@ -51,96 +50,96 @@ if [ -n "${GITHUB_TOKEN:-}" ] &&
       echo "[Backup] Database restored from GitHub."
     elif [ -s "$DB" ]; then
       echo "[Backup] Local database preserved."
+    else
+      echo "[Backup] No previous database found."
     fi
 
   else
     echo "[Backup] WARNING: GitHub clone failed."
   fi
-
 else
   echo "[Backup] GitHub credentials missing."
 fi
 
 # ==========================================
-# SQLITE REPAIR BEFORE STARTUP
+# REBUILD ALL SQLITE INDEXES
 # ==========================================
 
-if [ -s "$DB" ] && command -v sqlite3 >/dev/null 2>&1; then
+if [ -s "$DB" ]; then
 
-  echo "[Repair] Checking database..."
+  if ! command -v sqlite3 >/dev/null 2>&1; then
+    echo "[Repair] ERROR: sqlite3 unavailable."
+    exit 1
+  fi
 
-  INDEX_EXISTS="$(sqlite3 "$DB" \
-    "SELECT count(*) FROM sqlite_master WHERE type='index' AND name='idx_jr_job_id';" 2>/dev/null || echo 0)"
+  echo "[Repair] Creating safety copy..."
 
-  if [ "$INDEX_EXISTS" = "1" ]; then
+  PRE_REPAIR="$DATA_DIR/storage.sqlite.pre-repair"
 
-    echo "[Repair] Found idx_jr_job_id."
+  rm -f "$PRE_REPAIR"
 
-    PRE_REPAIR="$DATA_DIR/storage.sqlite.pre-repair"
+  if ! sqlite3 "$DB" ".backup '$PRE_REPAIR'" ||
+     [ ! -s "$PRE_REPAIR" ]; then
+    echo "[Repair] ERROR: Safety copy failed."
+    exit 1
+  fi
 
-    rm -f "$PRE_REPAIR"
+  echo "[Repair] Safety copy created."
 
-    if sqlite3 "$DB" ".backup '$PRE_REPAIR'" &&
-       [ -s "$PRE_REPAIR" ]; then
+  echo "[Repair] Rebuilding ALL database indexes..."
 
-      echo "[Repair] Safety copy created."
+  if sqlite3 "$DB" "REINDEX;"; then
 
-      if sqlite3 "$DB" "REINDEX idx_jr_job_id;"; then
-
-        CHECK="$(sqlite3 "$DB" "PRAGMA integrity_check;" 2>&1)"
-        STATUS=$?
-
-        if [ "$STATUS" -eq 0 ] && [ "$CHECK" = "ok" ]; then
-          echo "[Repair] SUCCESS: Database integrity verified."
-          rm -f "$PRE_REPAIR"
-        else
-          echo "[Repair] ERROR: Integrity check failed after REINDEX."
-          echo "$CHECK"
-
-          rm -f "$DB-wal" "$DB-shm"
-          cp "$PRE_REPAIR" "$DB"
-
-          echo "[Repair] Original database restored."
-          echo "[Repair] Stopping startup to protect data."
-          exit 1
-        fi
-
-      else
-        echo "[Repair] ERROR: REINDEX failed."
-
-        rm -f "$DB-wal" "$DB-shm"
-        cp "$PRE_REPAIR" "$DB"
-
-        echo "[Repair] Original database restored."
-        exit 1
-      fi
-
-    else
-      echo "[Repair] ERROR: Could not create safety copy."
-      echo "[Repair] Refusing to modify database."
-      exit 1
-    fi
-
-  else
-    echo "[Repair] Target index not found."
-    echo "[Repair] Checking general database integrity..."
+    echo "[Repair] Index rebuilding completed."
 
     CHECK="$(sqlite3 "$DB" "PRAGMA integrity_check;" 2>&1)"
     STATUS=$?
 
-    if [ "$STATUS" -ne 0 ] || [ "$CHECK" != "ok" ]; then
-      echo "[Repair] Database integrity problem:"
+    if [ "$STATUS" -eq 0 ] && [ "$CHECK" = "ok" ]; then
+
+      echo "[Repair] SUCCESS: Database integrity verified."
+
+      rm -f "$PRE_REPAIR"
+
+    else
+
+      echo "[Repair] ERROR: Integrity check failed."
       echo "$CHECK"
+
+      echo "[Repair] Restoring original database..."
+
+      rm -f "$DB-wal" "$DB-shm"
+
+      if cp "$PRE_REPAIR" "$DB"; then
+        echo "[Repair] Original database restored."
+      else
+        echo "[Repair] CRITICAL: Restoration failed."
+      fi
+
       exit 1
     fi
+
+  else
+
+    echo "[Repair] ERROR: REINDEX failed."
+
+    rm -f "$DB-wal" "$DB-shm"
+
+    if cp "$PRE_REPAIR" "$DB"; then
+      echo "[Repair] Original database restored."
+    else
+      echo "[Repair] CRITICAL: Restoration failed."
+    fi
+
+    exit 1
   fi
 
 else
-  echo "[Repair] Database or sqlite3 unavailable."
+  echo "[Repair] No existing database to repair."
 fi
 
 # ==========================================
-# AUTOMATIC GITHUB BACKUP
+# AUTOMATIC GITHUB BACKUP EVERY 60 SECONDS
 # ==========================================
 
 if [ -d "$BACKUP_DIR/.git" ] &&
@@ -155,6 +154,7 @@ if [ -d "$BACKUP_DIR/.git" ] &&
     echo "[Backup] Automatic backup started: 60 seconds."
 
     while true; do
+
       sleep 60
 
       [ -s "$DB" ] || continue
@@ -186,19 +186,23 @@ if [ -d "$BACKUP_DIR/.git" ] &&
           if git push origin HEAD >/dev/null 2>&1; then
             echo "[Backup] SUCCESS: GitHub synchronized."
           else
-            echo "[Backup] ERROR: GitHub push failed."
+            echo "[Backup] ERROR: GitHub push failed. Will retry."
           fi
 
         else
+
           echo "[Backup] WARNING: Integrity check failed."
-          echo "$CHECK"
-          echo "[Backup] Previous backup preserved."
+          echo "[Backup] SQLite reported: $CHECK"
+          echo "[Backup] Previous valid backup preserved."
+
           rm -f "$TEMP_BACKUP"
         fi
 
       else
-        echo "[Backup] ERROR: SQLite backup failed."
+
+        echo "[Backup] ERROR: SQLite backup operation failed."
         rm -f "$TEMP_BACKUP"
+
       fi
 
     done
