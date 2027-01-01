@@ -7,7 +7,7 @@ RUN npm install -g omniroute@3.8.57 --include=optional \
     && omniroute --version
 
 COPY start.sh /start.sh
-RUN sed -i ‘s/\r$//’ /start.sh && chmod +x /start.sh
+RUN sed -i 's/\r$//' /start.sh && chmod +x /start.sh
 
 ENV DATA_DIR=/tmp/omniroute-data
 ENV HOST=0.0.0.0
